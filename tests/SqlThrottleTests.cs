@@ -222,7 +222,7 @@ public sealed class SqlThrottleTests : IAsyncLifetime
             var samples = new List<TimeSpan>(100);
             HttpStatusCode? expectedStatus = null;
             string? expectedBody = null;
-            for (var i = 0; i < 100; i++)
+            for (var i = 0; i < 110; i++)
             {
                 var timer = Stopwatch.StartNew();
                 using var response = await request(i);
@@ -238,7 +238,7 @@ public sealed class SqlThrottleTests : IAsyncLifetime
                     Assert.Equal(expectedStatus, response.StatusCode);
                     Assert.Equal(expectedBody, body);
                 }
-                samples.Add(timer.Elapsed);
+                if (i >= 10) samples.Add(timer.Elapsed); // Warm up the request pipeline before collecting 100 samples.
             }
             return new CohortResult(samples, expectedStatus!.Value, expectedBody!);
         }
