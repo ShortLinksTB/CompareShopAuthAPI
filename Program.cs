@@ -70,6 +70,12 @@ var uiOrigin = builder.Configuration["Cors:UiOrigin"];
 builder.Services.AddCors(o => o.AddDefaultPolicy(p => { if (!string.IsNullOrWhiteSpace(uiOrigin)) p.WithOrigins(uiOrigin).AllowAnyHeader().AllowAnyMethod().AllowCredentials(); }));
 builder.Services.AddHealthChecks();
 var app = builder.Build();
+if (args.Contains("--migrate-only", StringComparer.Ordinal))
+{
+    Environment.ExitCode = await RunMigrationsAsync(app);
+    return;
+}
+
 app.UseMiddleware<ResponseTimingMiddleware>();
 app.UseCors();
 app.UseAuthentication();
@@ -97,6 +103,35 @@ app.MapGet("/.well-known/jwks.json", (AccessTokenIssuer issuer) => Results.Json(
 auth.MapGet("/jwks", (AccessTokenIssuer issuer) => Results.Json(issuer.Jwks()));
 
 app.Run();
+
+static async Task<int> RunMigrationsAsync(WebApplication app)
+{
+    var logger = app.Logger;
+    logger.LogInformation("Starting one-time database migration.");
+
+    try
+    {
+        await using var scope = app.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AuthDbContext>();
+        var connection = db.Database.GetDbConnection();
+        if (string.IsNullOrWhiteSpace(connection.ConnectionString))
+        {
+            logger.LogError("Migration failed: the Auth database connection is not configured.");
+            return 1;
+        }
+
+        await MigrationPreflight.ValidateAsync(db);
+        await db.Database.MigrateAsync();
+        logger.LogInformation("Database migration completed successfully.");
+        return 0;
+    }
+    catch (Exception exception)
+    {
+        // Provider exceptions may include the connection string. Log only the exception type.
+        logger.LogError("Database migration failed ({ExceptionType}).", exception.GetType().Name);
+        return 1;
+    }
+}
 
 static int TestLimit(IConfiguration config, bool isTest, string key, int productionValue) => isTest ? config.GetValue(key, productionValue) : productionValue;
 namespace CompareShopAuthAPI

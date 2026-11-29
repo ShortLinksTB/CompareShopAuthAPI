@@ -15,7 +15,15 @@ Supply configuration through the environment or the deployment Secret. Do not co
 - `Turnstile__Enabled`, `Turnstile__Secret`, and `Turnstile__AllowedHostnames`. The `example.com` test hostname exists only in Development configuration. `Turnstile__AllowUnavailableInDev` defaults to false and only bypasses siteverify transport failures in Development.
 - `SecurityTiming__MinimumDurationMs` (default `250`) and `SecurityTiming__JitterMs` (default `25`) pad register, login, and forgot-password responses to reduce account-enumeration timing differences.
 
-The app does not run schema changes at startup. Apply the checked-in EF migrations using the deployment migration identity, then run the app with its least-privilege runtime database credential.
+The app does not run schema changes at normal startup. `Database__ApplyMigrations` is currently not read by the application and does not enable migrations. Apply the checked-in EF migrations once with the dedicated migration mode, then run the API with its least-privilege runtime database credential:
+
+```sh
+ConnectionStrings__Auth='<SQL Server connection string>' dotnet CompareShopAuthAPI.dll --migrate-only
+```
+
+The command logs start, success, or a redacted failure and exits with `0` on success (including when already current), or a non-zero code on configuration, connection, migration-history, incomplete-table-set, or migration failure. Its runtime check verifies the migration history is a prefix of this service's migrations and checks that an existing schema has the expected application tables. It does not start the web server or hosted services. Use a migration identity with DDL permissions only for this one-time command; do not give that identity to the long-running API. Keep the connection string in the deployment Secret/environment and never pass or log it in shared logs.
+
+Before targeting an existing database, take a backup and perform a read-only preflight: record the complete `__EFMigrationsHistory` (`MigrationId`, `ProductVersion`), compare the AuthDbContext tables/columns/indexes to the checked-in migration state, and record the terminal status/log of the `compareshop-auth-api-migration-retry` Job. The repository contains these migrations in order: `20261111143321_InitialAuthSchema`, `20261111145057_AddOutboxDeadLetter`, and `20261111145948_AddTokenLifecycleIndexes`. No Job log or live database history was available while preparing this change, so the actual dev database state and the prior Job result remain unverified; do not use `--migrate-only` against dev until that read-only evidence is reviewed. The command fails closed for an invalid migration history, application tables without history, or an incomplete schema; reconcile such a database under an approved recovery plan rather than editing migration history automatically.
 
 ## Auth routes
 
