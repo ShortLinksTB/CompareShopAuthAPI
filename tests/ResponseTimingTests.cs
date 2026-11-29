@@ -19,8 +19,8 @@ public sealed class ResponseTimingTests
         var elapsed = new List<TimeSpan>(100);
         for (var i = 0; i < 100; i++) elapsed.Add(await MeasureAsync(middleware, path));
 
-        Assert.True(Percentile(elapsed, 0.10) >= TimeSpan.FromMilliseconds(15),
-            $"At least 90% of responses must meet the configured 20 ms minimum (with 5 ms scheduler tolerance); p10 was {Percentile(elapsed, 0.10).TotalMilliseconds:F1} ms.");
+        Assert.All(elapsed, duration => Assert.True(duration >= TimeSpan.FromMilliseconds(15),
+            $"Response took {duration.TotalMilliseconds:F1} ms; each response must meet the configured 20 ms minimum with 5 ms scheduler tolerance."));
     }
 
     [Fact]
