@@ -16,6 +16,10 @@ using System.Diagnostics;
 
 namespace CompareShopAuthAPI.Tests;
 
+[CollectionDefinition("SQL timing", DisableParallelization = true)]
+public sealed class SqlTimingCollection;
+
+[Collection("SQL timing")]
 public sealed class SqlThrottleTests : IAsyncLifetime
 {
     private readonly MsSqlContainer _sql = new MsSqlBuilder()
