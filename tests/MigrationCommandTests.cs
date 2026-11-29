@@ -5,12 +5,20 @@ using Xunit;
 
 namespace CompareShopAuthAPI.Tests;
 
-public sealed class MigrationCommandTests : IAsyncLifetime
-{
-    private readonly MsSqlContainer _sql = new MsSqlBuilder().Build();
+[CollectionDefinition("Migration command", DisableParallelization = true)]
+public sealed class MigrationCommandCollection : ICollectionFixture<MigrationSqlServerFixture>;
 
-    public async Task InitializeAsync() => await _sql.StartAsync();
-    public async Task DisposeAsync() => await _sql.DisposeAsync();
+public sealed class MigrationSqlServerFixture : IAsyncLifetime
+{
+    public MsSqlContainer Sql { get; } = new MsSqlBuilder().Build();
+
+    public async Task InitializeAsync() => await Sql.StartAsync();
+    public async Task DisposeAsync() => await Sql.DisposeAsync();
+}
+
+[Collection("Migration command")]
+public sealed class MigrationCommandTests(MigrationSqlServerFixture fixture)
+{
 
     [Fact]
     public async Task EmptyDatabaseMigratesAndSecondRunSucceeds()
@@ -103,12 +111,12 @@ public sealed class MigrationCommandTests : IAsyncLifetime
     private async Task<string> CreateDatabaseAsync()
     {
         var databaseName = $"AuthMigration_{Guid.NewGuid():N}";
-        await using var connection = new SqlConnection(_sql.GetConnectionString());
+        await using var connection = new SqlConnection(fixture.Sql.GetConnectionString());
         await connection.OpenAsync();
         await using var command = connection.CreateCommand();
         command.CommandText = $"CREATE DATABASE [{databaseName}]";
         await command.ExecuteNonQueryAsync();
-        var builder = new SqlConnectionStringBuilder(_sql.GetConnectionString()) { InitialCatalog = databaseName };
+        var builder = new SqlConnectionStringBuilder(fixture.Sql.GetConnectionString()) { InitialCatalog = databaseName };
         return builder.ConnectionString;
     }
 
