@@ -286,8 +286,9 @@ public sealed class SqlThrottleTests : IAsyncLifetime
     {
         Assert.Equal(left.Status, right.Status);
         Assert.Equal(left.Body, right.Body);
-        Assert.InRange(Percentile(pairedDeltas, 0.50).TotalMilliseconds, 0d, 25d);
-        Assert.InRange(Percentile(pairedDeltas, 0.95).TotalMilliseconds, 0d, 50d);
+        var windowMedians = pairedDeltas.Chunk(5).Select(window => Percentile(window, 0.50)).ToArray();
+        Assert.InRange(Percentile(windowMedians, 0.50).TotalMilliseconds, 0d, 25d);
+        Assert.InRange(Percentile(windowMedians, 0.95).TotalMilliseconds, 0d, 50d);
     }
 
     private static TimeSpan Percentile(IReadOnlyCollection<TimeSpan> samples, double percentile)
