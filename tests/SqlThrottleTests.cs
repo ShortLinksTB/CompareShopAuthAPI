@@ -204,43 +204,73 @@ public sealed class SqlThrottleTests : IAsyncLifetime
         var token = verificationMessage.TemplateData["token"];
         Assert.Equal(System.Net.HttpStatusCode.OK, (await client.PostAsJsonAsync("/api/v1/auth/verify-email", new { token })).StatusCode);
 
-        var newRegistration = await MeasureAsync(async index => await client.PostAsJsonAsync("/api/v1/auth/register", new { email = $"new-{index}-{Guid.NewGuid():N}@example.test", password }));
-        var existingRegistration = await MeasureAsync(_ => client.PostAsJsonAsync("/api/v1/auth/register", new { email = knownEmail, password }));
-        AssertEquivalentCohorts(newRegistration, existingRegistration);
+        var (newRegistration, existingRegistration, registrationDeltas) = await MeasurePairAsync(
+            async index => await client.PostAsJsonAsync("/api/v1/auth/register", new { email = $"new-{index}-{Guid.NewGuid():N}@example.test", password }),
+            _ => client.PostAsJsonAsync("/api/v1/auth/register", new { email = knownEmail, password }));
+        AssertEquivalentCohorts(newRegistration, existingRegistration, registrationDeltas);
 
-        var unknownForgot = await MeasureAsync(_ => client.PostAsJsonAsync("/api/v1/auth/forgot-password", new { email = $"missing-{Guid.NewGuid():N}@example.test" }));
-        var knownForgot = await MeasureAsync(_ => client.PostAsJsonAsync("/api/v1/auth/forgot-password", new { email = knownEmail }));
-        AssertEquivalentCohorts(unknownForgot, knownForgot);
+        var (unknownForgot, knownForgot, forgotDeltas) = await MeasurePairAsync(
+            _ => client.PostAsJsonAsync("/api/v1/auth/forgot-password", new { email = $"missing-{Guid.NewGuid():N}@example.test" }),
+            _ => client.PostAsJsonAsync("/api/v1/auth/forgot-password", new { email = knownEmail }));
+        AssertEquivalentCohorts(unknownForgot, knownForgot, forgotDeltas);
 
         var unknownLoginEmail = $"missing-{Guid.NewGuid():N}@example.test";
-        var unknownLogin = await MeasureAsync(_ => client.PostAsJsonAsync("/api/v1/auth/login", new { email = unknownLoginEmail, password }));
-        var knownWrongLogin = await MeasureAsync(_ => client.PostAsJsonAsync("/api/v1/auth/login", new { email = knownEmail, password = "Wrong-Cohort-Passphrase-941!" }));
-        AssertEquivalentCohorts(unknownLogin, knownWrongLogin);
+        var (unknownLogin, knownWrongLogin, loginDeltas) = await MeasurePairAsync(
+            _ => client.PostAsJsonAsync("/api/v1/auth/login", new { email = unknownLoginEmail, password }),
+            _ => client.PostAsJsonAsync("/api/v1/auth/login", new { email = knownEmail, password = "Wrong-Cohort-Passphrase-941!" }));
+        AssertEquivalentCohorts(unknownLogin, knownWrongLogin, loginDeltas);
 
-        async Task<CohortResult> MeasureAsync(Func<int, Task<HttpResponseMessage>> request)
+        async Task<(CohortResult Left, CohortResult Right, IReadOnlyCollection<TimeSpan> PairDeltas)> MeasurePairAsync(
+            Func<int, Task<HttpResponseMessage>> leftRequest,
+            Func<int, Task<HttpResponseMessage>> rightRequest)
         {
-            var samples = new List<TimeSpan>(100);
-            HttpStatusCode? expectedStatus = null;
-            string? expectedBody = null;
+            var pairDeltas = new List<TimeSpan>(100);
+            HttpStatusCode? leftStatus = null;
+            string? leftBody = null;
+            HttpStatusCode? rightStatus = null;
+            string? rightBody = null;
             for (var i = 0; i < 110; i++)
             {
-                var timer = Stopwatch.StartNew();
-                using var response = await request(i);
-                var body = await response.Content.ReadAsStringAsync();
-                timer.Stop();
-                if (expectedStatus is null)
+                var leftFirst = i % 2 == 0;
+                var first = await MeasureRequestAsync(leftFirst ? leftRequest : rightRequest, i);
+                var second = await MeasureRequestAsync(leftFirst ? rightRequest : leftRequest, i);
+                var measuredLeft = leftFirst ? first : second;
+                var measuredRight = leftFirst ? second : first;
+
+                AssertCohortResponse(ref leftStatus, ref leftBody, measuredLeft.Status, measuredLeft.Body);
+                AssertCohortResponse(ref rightStatus, ref rightBody, measuredRight.Status, measuredRight.Body);
+                if (i >= 10)
                 {
-                    expectedStatus = response.StatusCode;
-                    expectedBody = body;
+                    pairDeltas.Add((measuredLeft.Elapsed - measuredRight.Elapsed).Duration());
                 }
-                else
-                {
-                    Assert.Equal(expectedStatus, response.StatusCode);
-                    Assert.Equal(expectedBody, body);
-                }
-                if (i >= 10) samples.Add(timer.Elapsed); // Warm up the request pipeline before collecting 100 samples.
             }
-            return new CohortResult(samples, expectedStatus!.Value, expectedBody!);
+            return (
+                new CohortResult(leftStatus!.Value, leftBody!),
+                new CohortResult(rightStatus!.Value, rightBody!),
+                pairDeltas);
+        }
+
+        static async Task<(TimeSpan Elapsed, HttpStatusCode Status, string Body)> MeasureRequestAsync(
+            Func<int, Task<HttpResponseMessage>> request,
+            int index)
+        {
+            var timer = Stopwatch.StartNew();
+            using var response = await request(index);
+            var body = await response.Content.ReadAsStringAsync();
+            timer.Stop();
+            return (timer.Elapsed, response.StatusCode, body);
+        }
+
+        static void AssertCohortResponse(ref HttpStatusCode? expectedStatus, ref string? expectedBody, HttpStatusCode status, string body)
+        {
+            if (expectedStatus is null)
+            {
+                expectedStatus = status;
+                expectedBody = body;
+                return;
+            }
+            Assert.Equal(expectedStatus, status);
+            Assert.Equal(expectedBody, body);
         }
 
         async Task<EmailSendRequested> ReadLatestMessage(string template)
@@ -252,12 +282,12 @@ public sealed class SqlThrottleTests : IAsyncLifetime
         }
     }
 
-    private static void AssertEquivalentCohorts(CohortResult left, CohortResult right)
+    private static void AssertEquivalentCohorts(CohortResult left, CohortResult right, IReadOnlyCollection<TimeSpan> pairedDeltas)
     {
         Assert.Equal(left.Status, right.Status);
         Assert.Equal(left.Body, right.Body);
-        Assert.InRange((Percentile(left.Samples, 0.50) - Percentile(right.Samples, 0.50)).Duration().TotalMilliseconds, 0d, 25d);
-        Assert.InRange((Percentile(left.Samples, 0.95) - Percentile(right.Samples, 0.95)).Duration().TotalMilliseconds, 0d, 50d);
+        Assert.InRange(Percentile(pairedDeltas, 0.50).TotalMilliseconds, 0d, 25d);
+        Assert.InRange(Percentile(pairedDeltas, 0.95).TotalMilliseconds, 0d, 50d);
     }
 
     private static TimeSpan Percentile(IReadOnlyCollection<TimeSpan> samples, double percentile)
@@ -267,7 +297,7 @@ public sealed class SqlThrottleTests : IAsyncLifetime
         return ordered[index];
     }
 
-    private sealed record CohortResult(IReadOnlyCollection<TimeSpan> Samples, System.Net.HttpStatusCode Status, string Body);
+    private sealed record CohortResult(System.Net.HttpStatusCode Status, string Body);
 
     private static DistributedThrottle CreateThrottle(AuthDbContext db) => new(
         db,
