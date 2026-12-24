@@ -53,6 +53,7 @@ builder.Services.AddSingleton<IEmailBrokerTransport>(services => new RabbitMqEma
 builder.Services.AddSingleton<IEmailMessagePublisher, RabbitMqEmailMessagePublisher>();
 builder.Services.AddHostedService<EmailOutboxPublisher>();
 builder.Services.AddHostedService<ThrottleBucketRetentionService>();
+builder.Services.AddHostedService<AuthEventRetentionService>();
 builder.Services.AddHttpClient(nameof(TurnstileVerifier), client => client.Timeout = TimeSpan.FromSeconds(5));
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer();
 builder.Services.AddOptions<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme).Configure<AccessTokenIssuer>((o, issuer) =>
