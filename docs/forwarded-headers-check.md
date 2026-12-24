@@ -19,13 +19,13 @@ Do đó, repo xác nhận được phần host → nginx Ingress → Service/pod
 
 ## 3. Đo trên dev
 
-Đã gửi một POST tới `/api/v1/auth/login` với email không tồn tại, password sai và User-Agent duy nhất `qc-GOOD-59-fh-a81c3e`, dùng User-Agent trình duyệt; response là HTTP 401 (đúng nhánh thông tin xác thực không hợp lệ). Request không gửi header IP giả lập hay header bypass.
+Đã gửi POST tới `/api/v1/auth/login` với email không tồn tại, password sai và User-Agent trình duyệt có hậu tố duy nhất `qc-GOOD-59-fh-K8m2Qx`; response là HTTP 401 `invalid_credentials`. Request không gửi header IP giả lập hay header bypass. Lần SELECT đầu dùng so khớp toàn chuỗi User-Agent nên không tìm thấy dòng; DBA chạy SELECT chỉ đọc tiếp theo với `UserAgent LIKE N'%qc-GOOD-59-fh-K8m2Qx%'` và tìm thấy event mới nhất.
 
-Không có quyền truy cập DBA hoặc kênh SELECT tới database CompareShopAuth trong phiên kiểm tra này, nên không đọc được dòng `AuthEvents` mới nhất theo User-Agent. **Phân loại IP: chưa đo.** Không suy ra IP lưu trong DB từ response HTTP hoặc mã nguồn.
+**Phân loại `AuthEvents.IpAddress`: khác** (không thuộc dải riêng cluster hoặc dải Cloudflare IPv4/IPv6 hiện hành). Không thể đối chiếu với IP đầu ra của người gửi, nên phép đo không xác nhận đây là IP người dùng. Không ghi giá trị IP cụ thể.
 
 ## 4. Hệ quả và phương án để owner cân nhắc
 
-`AuthEndpointAdapter.ReadContext` lấy `RemoteIpAddress` làm `AuthRequestContext.RemoteIp`. `LoginUseCase` dùng giá trị này làm khóa `login:ip` của giới hạn tốc độ và truyền nó cho Turnstile; nếu đăng nhập thất bại, sự kiện `login_failed` lưu cùng giá trị vào `AuthEvents.IpAddress`. Các luồng đăng ký, resend verification và forgot password cũng đưa cùng RemoteIp cho Turnstile và/hoặc giới hạn theo IP. Nếu giá trị thực tế là IP proxy dùng chung, giới hạn theo IP có thể gom người dùng vào cùng một khóa và Turnstile nhận IP proxy; nếu đó là địa chỉ người dùng thì `AuthEvents` lưu địa chỉ đó. Đo DB cần thiết để xác định hành vi thực tế.
+`AuthEndpointAdapter.ReadContext` lấy `RemoteIpAddress` làm `AuthRequestContext.RemoteIp`. `LoginUseCase` dùng giá trị này làm khóa `login:ip` của giới hạn tốc độ và truyền nó cho Turnstile; nếu đăng nhập thất bại, sự kiện `login_failed` lưu cùng giá trị vào `AuthEvents.IpAddress`. Các luồng đăng ký, resend verification và forgot password cũng đưa cùng RemoteIp cho Turnstile và/hoặc giới hạn theo IP. Phép đo thấy giá trị không thuộc dải riêng cluster hoặc Cloudflare, nhưng chưa thể so sánh với IP đầu ra người gửi và không xác định được đường proxy đầy đủ; vì vậy chưa thể kết luận đó là IP người dùng. Nếu giá trị thực tế là IP proxy dùng chung, giới hạn theo IP có thể gom người dùng vào cùng một khóa và Turnstile nhận IP proxy.
 
 Các lựa chọn sửa dưới đây chỉ để owner quyết định; chưa triển khai:
 
@@ -33,4 +33,4 @@ Các lựa chọn sửa dưới đây chỉ để owner quyết định; chưa t
 2. **Đọc `CF-Connecting-IP` qua adapter có kiểm soát.** Chỉ chấp nhận header khi request đến từ proxy/tunnel đáng tin và đường vào được giới hạn tương ứng; nếu không, header có thể bị client tự gửi. Công sức vừa đến cao vì cần xác minh Cloudflare mode, proxy trực tiếp, hành vi trên dev/prd và kiểm thử. Rủi ro giả mạo IP nếu không chặn đường gọi trực tiếp hoặc không xác thực proxy.
 3. **Giữ RemoteIp hiện tại cho đến khi có bằng chứng runtime và chấp nhận giới hạn.** Không phát sinh thay đổi triển khai, nhưng chưa giải quyết được rủi ro nếu phép đo xác nhận IP proxy dùng chung.
 
-Trước khi chọn phương án, cần đo DB dev bằng SELECT do DBA thực hiện và xác nhận cấu hình route/header đang chạy. Không ghi địa chỉ IP vào tài liệu hoặc comment.
+Trước khi chọn phương án, vẫn cần cấu hình Cloudflare và ingress đang chạy để xác nhận route/header thực tế. Phân loại DB hiện có không xác định được thành phần proxy hoặc header nào đã tạo ra giá trị đó. Không ghi địa chỉ IP vào tài liệu hoặc comment.
